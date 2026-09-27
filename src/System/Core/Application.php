@@ -157,10 +157,14 @@ final class Application
                 $this->addRouteFile((string)$scope, (string)$file);
             }
         }
-        // In development, compile all scopes eagerly (fast iteration)
+        // In development, recompile a scope as soon as one of its route files
+        // changes. Recompiling on every request made concurrent requests race:
+        // on Windows a rename over a cache file another request has open fails,
+        // and the writer's fallback left the file missing for a moment
+        // ("Route cache missing for method POST").
         if ($this->environment === 'development') {
             foreach ($this->routeFiles as $scope => $files) {
-                 $this->ensureScopeCache((string)$scope, true);
+                 $this->ensureScopeCache((string)$scope, $this->scopeCacheIsStale((string)$scope));
             }
         }
 
@@ -433,6 +437,21 @@ final class Application
                  }
             }
         };
+    }
+
+    /** True when the scope's cache is missing or older than one of its route files. */
+    private function scopeCacheIsStale(string $scope): bool
+    {
+        $index = $this->cacheDirForScope($scope) . DIRECTORY_SEPARATOR . '__index.php';
+        clearstatcache(true, $index);
+        if (!is_file($index)) return true;
+
+        $built = (int) filemtime($index);
+        foreach ($this->routeFiles[$scope] ?? [] as $file) {
+            clearstatcache(true, $file);
+            if (is_file($file) && (int) filemtime($file) >= $built) return true;
+        }
+        return false;
     }
 
     private function ensureScopeCache(string $scope, bool $force = false): void

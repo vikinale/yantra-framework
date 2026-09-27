@@ -334,18 +334,18 @@ final class RouteCompiler
         $tmp = $file . '.' . uniqid('', true) . '.tmp';
         file_put_contents($tmp, $php, LOCK_EX);
 
-        // On Windows, rename can fail if the target file is in use.
-        // We try rename first, then fallback to unlink + rename.
-        if (!@rename($tmp, $file)) {
-            if (is_file($file)) {
-                @chmod($file, 0666);
-                @unlink($file);
-            }
-            if (!@rename($tmp, $file)) {
-                // Last resort: copy + unlink tmp
-                @copy($tmp, $file);
-                @unlink($tmp);
-            }
+        // On Windows, rename fails while another request has the target open.
+        // Retry briefly instead of deleting the target first: an unlink leaves
+        // a window where concurrent requests find no cache file at all.
+        $renamed = false;
+        for ($i = 0; $i < 20 && !$renamed; $i++) {
+            $renamed = @rename($tmp, $file);
+            if (!$renamed) usleep(10000);
+        }
+        if (!$renamed) {
+            // Last resort: overwrite in place (the target never disappears).
+            @copy($tmp, $file);
+            @unlink($tmp);
         }
 
         if (function_exists('opcache_invalidate')) {
