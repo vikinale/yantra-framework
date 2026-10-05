@@ -38,6 +38,13 @@ final class Router
     private bool $customRoutes = false;
 
     /**
+     * The scope's route definitions, used to rebuild a cache that went missing.
+     *
+     * @var null|callable(RouteCollector):void
+     */
+    private $routesDefinition = null;
+
+    /**
      * Resolves middleware identifiers into callables.
      *
      * Signature requirement for resolved middleware callable:
@@ -80,6 +87,17 @@ final class Router
         $this->middlewareResolver = $resolver;
     }
 
+    /**
+     * Give the router its scope's route definitions, so loadFromCacheDir()
+     * can rebuild the cache in-process when its file is gone instead of failing.
+     *
+     * @param callable(RouteCollector):void $routesDefinition
+     */
+    public function setRoutesDefinition(callable $routesDefinition): void
+    {
+        $this->routesDefinition = $routesDefinition;
+    }
+
     /* -------------------------------------------------------------------------
      * Route Model Binding (C2)
      * ------------------------------------------------------------------------- */
@@ -119,6 +137,7 @@ final class Router
             $method = 'GET';
         }
 
+        $bucketMethod = $method;
         $methodFile = $this->cacheDir . DIRECTORY_SEPARATOR . $method . '.php';
 
         // HTTP spec (RFC 9110 §9.3.2): a HEAD request is identical to GET but
@@ -127,16 +146,27 @@ final class Router
         // GET bucket — HEAD then resolves the exact same routes (uptime probes,
         // `curl -I`, link-preview crawlers) instead of 500-ing.
         if ($method === 'HEAD' && (!is_file($methodFile) || !is_readable($methodFile))) {
+            $bucketMethod = 'GET';
             $methodFile = $this->cacheDir . DIRECTORY_SEPARATOR . 'GET.php';
         }
 
-        if (!is_file($methodFile) || !is_readable($methodFile)) {
-            throw new \RuntimeException("Route cache missing for method {$method}: {$methodFile}");
-        }
-
-        $bucket = require $methodFile;
-        if (!is_array($bucket) || !isset($bucket['static'], $bucket['dynamic'])) {
-            throw new \RuntimeException("Invalid route cache structure in {$methodFile}");
+        $bucket = self::readCacheFile($methodFile);
+        if (!isset($bucket['static'], $bucket['dynamic'])) {
+            // No usable file. Either the scope has no routes for this method
+            // (the compiler writes no file for it: any request to a scope with
+            // no routes, a PUT where only GET/POST exist), or the cache went
+            // away after boot() found it (a deploy's cache:clear while requests
+            // are in flight). Neither is a server error.
+            if ($this->methodHasNoRoutes($bucketMethod)) {
+                $bucket = ['static' => [], 'dynamic' => []];
+            } elseif ($this->routesDefinition !== null) {
+                $this->loadFromDefinition($method);
+                return;
+            } elseif ($bucket === null) {
+                throw new \RuntimeException("Route cache missing for method {$method}: {$methodFile}");
+            } else {
+                throw new \RuntimeException("Invalid route cache structure in {$methodFile}");
+            }
         }
 
         $this->bucket = [
@@ -148,20 +178,86 @@ final class Router
         $this->index = null; // lazy
     }
 
+    /**
+     * True when the scope's compiled index exists and lists no route for
+     * $method, so the missing bucket file is by design. False when the index
+     * itself is gone: then the cache is incomplete.
+     */
+    private function methodHasNoRoutes(string $method): bool
+    {
+        $index = self::readCacheFile($this->cacheDir . DIRECTORY_SEPARATOR . '__index.php');
+        if ($index === null) {
+            return false;
+        }
+
+        foreach ($index as $methods) {
+            if (isset($methods[$method])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Compile the scope's routes in-process and serve this request from the
+     * result, then write the cache back for the requests after it. The
+     * compiler swaps each file in atomically (temp file + rename), so
+     * concurrent rebuilds and readers never see a half-written file.
+     */
+    private function loadFromDefinition(string $method): void
+    {
+        $collector = new RouteCollector();
+        ($this->routesDefinition)($collector);
+
+        $compiler = new RouteCompiler();
+        $compiled = $compiler->compile($collector->getRoutes());
+        $errors   = $compiler->normalizeErrors($collector->getErrors());
+
+        try {
+            $compiler->writeToMethodCacheDir($compiled, $this->cacheDir, $errors);
+        } catch (\RuntimeException $e) {
+            // Cache dir not writable: this request is served from memory
+            // anyway, and the next one tries again.
+        }
+
+        $bucket = $compiled[$method] ?? ($method === 'HEAD' ? ($compiled['GET'] ?? []) : []);
+        $this->bucket = [
+            'static'  => is_array($bucket['static'] ?? null) ? $bucket['static'] : [],
+            'dynamic' => is_array($bucket['dynamic'] ?? null) ? $bucket['dynamic'] : [],
+        ];
+        $this->index  = $compiled['__index'] ?? [];
+        $this->errors = $errors;
+        $this->loaded = true;
+    }
+
+    /**
+     * Read a compiled cache file; null when it is missing or unusable.
+     *
+     * include, not require: the file can vanish between the is_file() check
+     * and the read (cache:clear running alongside), and a failed require is
+     * a fatal error rather than an exception.
+     */
+    private static function readCacheFile(string $file): ?array
+    {
+        if (!is_file($file)) {
+            return null;
+        }
+        try {
+            $data = @include $file;
+        } catch (\ParseError $e) {
+            return null; // a truncated file from the copy() fallback
+        }
+        return is_array($data) ? $data : null;
+    }
+
     private function loadErrorsIfNeeded(): void
     {
         if ($this->errors !== []) {
             return;
         }
 
-        $errorsFile = $this->cacheDir . DIRECTORY_SEPARATOR . '__errors.php';
-        if (!is_file($errorsFile) || !is_readable($errorsFile)) {
-            $this->errors = [];
-            return;
-        }
-
-        $e = require $errorsFile;
-        $this->errors = is_array($e) ? $e : [];
+        $e = self::readCacheFile($this->cacheDir . DIRECTORY_SEPARATOR . '__errors.php');
+        $this->errors = $e ?? [];
     }
 
     /* -------------------------------------------------------------------------
@@ -640,12 +736,7 @@ final class Router
             return;
         }
 
-        $file = $this->cacheDir . DIRECTORY_SEPARATOR . '__index.php';
-        if (is_file($file)) {
-            $this->index = require $file;
-        } else {
-            $this->index = [];
-        }
+        $this->index = self::readCacheFile($this->cacheDir . DIRECTORY_SEPARATOR . '__index.php') ?? [];
     }
 
     private function isMethodNotAllowed(string $path, string $method): bool
@@ -670,13 +761,8 @@ final class Router
                 continue; // Already checked in dispatch
             }
 
-            $file = $this->cacheDir . DIRECTORY_SEPARATOR . $otherMethod . '.php';
-            if (!is_file($file)) {
-                continue;
-            }
-
-            $bucket = require $file;
-            if (!is_array($bucket) || empty($bucket['dynamic'])) {
+            $bucket = self::readCacheFile($this->cacheDir . DIRECTORY_SEPARATOR . $otherMethod . '.php');
+            if ($bucket === null || empty($bucket['dynamic'])) {
                 continue;
             }
 

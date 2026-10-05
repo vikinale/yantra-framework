@@ -221,6 +221,9 @@ final class Application
             $scope = $this->detectRouteScope();
             $this->ensureScopeCache($scope); // compile if cache missing
             $this->router = new Router($this->cacheDirForScope($scope));
+            // Lets the router rebuild the cache if it vanishes before the
+            // kernel reads it (cache:clear during a deploy).
+            $this->router->setRoutesDefinition($this->loadRoutesCallable($this->routeFiles[$scope] ?? []));
         }
 
         // Views (single instance)

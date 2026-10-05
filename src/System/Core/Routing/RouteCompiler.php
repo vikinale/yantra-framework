@@ -100,8 +100,19 @@ final class RouteCompiler
      */
     public function compileToMethodCacheDir(array $routes, string $cacheDir, array $errors = []): void
     {
-        $compiled = $this->compile($routes);
+        $this->writeToMethodCacheDir($this->compile($routes), $cacheDir, $this->normalizeErrors($errors));
+    }
 
+    /**
+     * Write buckets from compile() and errors from normalizeErrors() to the
+     * cache directory. Method buckets go first and the index after them, so a
+     * reader that finds __index.php also finds the method files.
+     *
+     * @param array<string, mixed> $compiled
+     * @param array<int, array{handler:mixed, middleware:array}> $errors
+     */
+    public function writeToMethodCacheDir(array $compiled, string $cacheDir, array $errors = []): void
+    {
         $this->ensureDir($cacheDir);
 
         foreach ($compiled as $key => $bucket) {
@@ -129,7 +140,7 @@ final class RouteCompiler
 
         // Errors cache
         $errorsFile = rtrim($cacheDir, '/\\') . DIRECTORY_SEPARATOR . '__errors.php';
-        $this->writePhpReturnFile($errorsFile, $this->normalizeErrors($errors));
+        $this->writePhpReturnFile($errorsFile, $errors);
     }
 
     /* ---------- middleware normalization ---------- */
@@ -203,7 +214,7 @@ final class RouteCompiler
      * @param array<int, array{handler:mixed, middleware:mixed}> $errors
      * @return array<int, array{handler:mixed, middleware:array<int,string>}>
      */
-    private function normalizeErrors(array $errors): array
+    public function normalizeErrors(array $errors): array
     {
         $out = [];
 
