@@ -418,9 +418,17 @@ final class Application
         // Build prefix: "" or "solar/"
         $prefix = $base !== '' ? ($base . '/') : '';
 
-        if (str_starts_with($path, $prefix . 'admin')) return 'admin';
-        if (str_starts_with($path, $prefix . 'api'))   return 'api';
+        // Whole path segments only: /admin and /admin/… are admin, but
+        // /administrator and /apis are ordinary web paths.
+        if (self::underSegment($path, $prefix . 'admin')) return 'admin';
+        if (self::underSegment($path, $prefix . 'api'))   return 'api';
         return 'web';
+    }
+
+    /** True when $path is $segment itself or lies below it ("api", "api/…"). */
+    private static function underSegment(string $path, string $segment): bool
+    {
+        return $path === $segment || str_starts_with($path, $segment . '/');
     }
 
 
