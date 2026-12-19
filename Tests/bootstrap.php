@@ -7,15 +7,15 @@ declare(strict_types=1);
  * the framework that the vendor autoloader points at (for example a vendored
  * copy inside another project).
  *
+ * BASEPATH is NOT defined here: tests that boot an Application define it
+ * themselves inside a separate process.
+ *
  * Order matters: Composer prepends its own autoloader, so ours must be
  * registered AFTER requiring vendor/autoload.php to run first.
  */
 
 $root = dirname(__DIR__);
 
-if (!defined('BASEPATH')) {
-    define('BASEPATH', $root);
-}
 
 $autoload = $root . '/vendor/autoload.php';
 if (is_file($autoload)) {
