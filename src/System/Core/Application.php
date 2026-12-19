@@ -31,6 +31,9 @@ final class Application
     private Kernel $kernel;
     private \System\Contracts\ContainerInterface $container;
 
+    /** Plugin loader. Always present; inert when the app has no plugins. */
+    private \System\Plugins\PluginManager $plugins;
+
     public function __construct(?string $environment)
     {
         // Load .env if available.
@@ -104,6 +107,11 @@ final class Application
             $this->container->addDefinitions($depFile);
         }
 
+        // Plugins (opt-in). With no plugins/ folder and no config/plugins.php
+        // this loads nothing and changes nothing. See docs/features/plugins.md.
+        $this->plugins = \System\Plugins\PluginManager::forBasePath(self::getBasePath());
+        $this->plugins->registerDi($this->container);
+
         // Phase 5: Register interface bindings in DI container
         // ConfigInterface uses the same instance created above (pre-container)
         // Note: $container->set() accepts raw values; lazy bindings are
@@ -157,10 +165,22 @@ final class Application
                 $this->addRouteFile((string)$scope, (string)$file);
             }
         }
-        // In development, compile all scopes eagerly (fast iteration)
+        // Plugin route files are appended after the application's own files in
+        // each scope, so core route order (literals before wildcards) is kept.
+        foreach (\System\Plugins\PluginManifest::SCOPES as $scope) {
+            foreach ($this->plugins->routeFiles($scope) as $file) {
+                $this->addRouteFile($scope, $file);
+            }
+        }
+
+        // In development, recompile a scope as soon as one of its route files
+        // changes. Recompiling on every request made concurrent requests race:
+        // on Windows a rename over a cache file another request has open fails,
+        // and the writer's fallback left the file missing for a moment
+        // ("Route cache missing for method POST").
         if ($this->environment === 'development') {
             foreach ($this->routeFiles as $scope => $files) {
-                 $this->ensureScopeCache((string)$scope, true);
+                 $this->ensureScopeCache((string)$scope, $this->scopeCacheIsStale((string)$scope));
             }
         }
 
@@ -217,6 +237,9 @@ final class Application
             $scope = $this->detectRouteScope();
             $this->ensureScopeCache($scope); // compile if cache missing
             $this->router = new Router($this->cacheDirForScope($scope));
+            // Lets the router rebuild the cache if it vanishes before the
+            // kernel reads it (cache:clear during a deploy).
+            $this->router->setRoutesDefinition($this->loadRoutesCallable($this->routeFiles[$scope] ?? []));
         }
 
         // Views (single instance)
@@ -230,6 +253,12 @@ final class Application
              $autoEscape = (bool) (\System\Config::get('view.auto_escape') ?? false);
              $this->views = new ViewRenderer([app_path('Views')], '.php', $autoEscape);
         }
+
+        // Plugins: view namespaces (Namespace::view) and hook registrations.
+        foreach ($this->plugins->viewNamespaces() as $ns => $dir) {
+            $this->views->addNamespace($ns, $dir);
+        }
+        $this->plugins->bootHooks();
 
         // Initialize legacy static View class for backward compatibility
         if (class_exists(\System\View\View::class)) {
@@ -411,9 +440,17 @@ final class Application
         // Build prefix: "" or "solar/"
         $prefix = $base !== '' ? ($base . '/') : '';
 
-        if (str_starts_with($path, $prefix . 'admin')) return 'admin';
-        if (str_starts_with($path, $prefix . 'api'))   return 'api';
+        // Whole path segments only: /admin and /admin/… are admin, but
+        // /administrator and /apis are ordinary web paths.
+        if (self::underSegment($path, $prefix . 'admin')) return 'admin';
+        if (self::underSegment($path, $prefix . 'api'))   return 'api';
         return 'web';
+    }
+
+    /** True when $path is $segment itself or lies below it ("api", "api/…"). */
+    private static function underSegment(string $path, string $segment): bool
+    {
+        return $path === $segment || str_starts_with($path, $segment . '/');
     }
 
 
@@ -435,6 +472,21 @@ final class Application
         };
     }
 
+    /** True when the scope's cache is missing or older than one of its route files. */
+    private function scopeCacheIsStale(string $scope): bool
+    {
+        $index = $this->cacheDirForScope($scope) . DIRECTORY_SEPARATOR . '__index.php';
+        clearstatcache(true, $index);
+        if (!is_file($index)) return true;
+
+        $built = (int) filemtime($index);
+        foreach ($this->routeFiles[$scope] ?? [] as $file) {
+            clearstatcache(true, $file);
+            if (is_file($file) && (int) filemtime($file) >= $built) return true;
+        }
+        return false;
+    }
+
     private function ensureScopeCache(string $scope, bool $force = false): void
     {
         $files = $this->routeFiles[$scope] ?? [];
@@ -448,6 +500,12 @@ final class Application
             $router = new Router($cacheDir);
             $router->compileAndCache($this->loadRoutesCallable($files), true);
         }
+    }
+
+    /** The plugin loader: lists, validates and runs plugin lifecycle commands. */
+    public function plugins(): \System\Plugins\PluginManager
+    {
+        return $this->plugins;
     }
 
     public function view(): ViewRenderer

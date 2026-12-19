@@ -133,6 +133,7 @@ function sidebarMain() {
         { text: 'CSV Imports', link: '/features/imports' },
         { text: 'CLI (Yantra Console)', link: '/features/cli' },
         { text: 'Service Container', link: '/features/container' },
+        { text: 'Plugins', link: '/features/plugins' },
       ],
     },
     {
