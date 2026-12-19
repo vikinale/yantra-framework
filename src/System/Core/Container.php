@@ -35,6 +35,17 @@ class Container implements ContainerInterface
         }
     }
 
+    /**
+     * Keys that have a factory definition registered via addDefinitions().
+     * Used by the plugin loader to keep core bindings from being overridden.
+     *
+     * @return list<string>
+     */
+    public function definitionKeys(): array
+    {
+        return array_keys($this->definitions);
+    }
+
     public function get(string $id): mixed
     {
         if (array_key_exists($id, $this->instances)) {

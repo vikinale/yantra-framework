@@ -31,6 +31,9 @@ final class Application
     private Kernel $kernel;
     private \System\Contracts\ContainerInterface $container;
 
+    /** Plugin loader. Always present; inert when the app has no plugins. */
+    private \System\Plugins\PluginManager $plugins;
+
     public function __construct(?string $environment)
     {
         // Load .env if available.
@@ -104,6 +107,11 @@ final class Application
             $this->container->addDefinitions($depFile);
         }
 
+        // Plugins (opt-in). With no plugins/ folder and no config/plugins.php
+        // this loads nothing and changes nothing. See docs/features/plugins.md.
+        $this->plugins = \System\Plugins\PluginManager::forBasePath(self::getBasePath());
+        $this->plugins->registerDi($this->container);
+
         // Phase 5: Register interface bindings in DI container
         // ConfigInterface uses the same instance created above (pre-container)
         // Note: $container->set() accepts raw values; lazy bindings are
@@ -157,6 +165,14 @@ final class Application
                 $this->addRouteFile((string)$scope, (string)$file);
             }
         }
+        // Plugin route files are appended after the application's own files in
+        // each scope, so core route order (literals before wildcards) is kept.
+        foreach (\System\Plugins\PluginManifest::SCOPES as $scope) {
+            foreach ($this->plugins->routeFiles($scope) as $file) {
+                $this->addRouteFile($scope, $file);
+            }
+        }
+
         // In development, recompile a scope as soon as one of its route files
         // changes. Recompiling on every request made concurrent requests race:
         // on Windows a rename over a cache file another request has open fails,
@@ -237,6 +253,12 @@ final class Application
              $autoEscape = (bool) (\System\Config::get('view.auto_escape') ?? false);
              $this->views = new ViewRenderer([app_path('Views')], '.php', $autoEscape);
         }
+
+        // Plugins: view namespaces (Namespace::view) and hook registrations.
+        foreach ($this->plugins->viewNamespaces() as $ns => $dir) {
+            $this->views->addNamespace($ns, $dir);
+        }
+        $this->plugins->bootHooks();
 
         // Initialize legacy static View class for backward compatibility
         if (class_exists(\System\View\View::class)) {
@@ -478,6 +500,12 @@ final class Application
             $router = new Router($cacheDir);
             $router->compileAndCache($this->loadRoutesCallable($files), true);
         }
+    }
+
+    /** The plugin loader: lists, validates and runs plugin lifecycle commands. */
+    public function plugins(): \System\Plugins\PluginManager
+    {
+        return $this->plugins;
     }
 
     public function view(): ViewRenderer
