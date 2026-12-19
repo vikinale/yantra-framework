@@ -56,10 +56,15 @@ if (!function_exists('config')) {
 if (!function_exists('env')) {
     /**
      * Read environment variables with a default.
+     *
+     * $_ENV comes first: it is per-request, while putenv()/getenv() share one
+     * process environment. Under a thread-safe SAPI (Apache mpm_winnt) every
+     * site on the server writes that environment, so getenv() alone can return
+     * another app's DB_DATABASE mid-request.
      */
     function env(string $key, mixed $default = null): mixed
     {
-        $val = getenv($key);
+        $val = $_ENV[$key] ?? getenv($key);
         if ($val === false) {
             return $default;
         }
