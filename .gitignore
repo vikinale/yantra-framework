@@ -6,3 +6,6 @@ composer.lock
 /storage/
 .phpunit.result.cache
 /imp.txt
+/node_modules/
+/docs/.vitepress/dist/
+/docs/.vitepress/cache/

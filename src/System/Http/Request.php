@@ -436,7 +436,7 @@ class Request
      */
     private function trustedProxyRanges(): array
     {
-        $raw = getenv('TRUSTED_PROXIES');
+        $raw = $_ENV['TRUSTED_PROXIES'] ?? getenv('TRUSTED_PROXIES');
         if ($raw === false || trim((string)$raw) === '') {
             return [];
         }

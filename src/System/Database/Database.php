@@ -437,12 +437,12 @@ class Database
 
         // 4) Final fallback: environment variables
         return [
-            'host'     => getenv('DB_HOST') ?: '127.0.0.1',
-            'port'     => (int)(getenv('DB_PORT') ?: 3306),
-            'database' => getenv('DB_DATABASE') ?: 'yantra',
-            'username' => getenv('DB_USERNAME') ?: 'root',
-            'password' => getenv('DB_PASSWORD') ?: '',
-            'charset'  => getenv('DB_CHARSET') ?: 'utf8mb4',
+            'host'     => env('DB_HOST') ?: '127.0.0.1',
+            'port'     => (int)(env('DB_PORT') ?: 3306),
+            'database' => env('DB_DATABASE') ?: 'yantra',
+            'username' => env('DB_USERNAME') ?: 'root',
+            'password' => env('DB_PASSWORD') ?: '',
+            'charset'  => env('DB_CHARSET') ?: 'utf8mb4',
         ];
     }
 
